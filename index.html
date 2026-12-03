@@ -87,6 +87,13 @@ select#kind{width:auto}
 #txtNotes{margin:6px 0;padding-left:18px;color:var(--muted);font-size:12px}
 #txtCode{white-space:pre;overflow:auto;font-size:12px}
 #txtHelp a{color:var(--accent)}
+#pdfDlg{width:min(460px,94vw)}
+.pdfopt{display:flex;align-items:center;gap:8px;margin:6px 0;cursor:pointer}
+#pdfDlg input{width:auto;margin:0}
+#pdfList{max-height:40vh;overflow:auto;border:1px solid #e3e6ee;border-radius:8px;padding:4px 10px;margin:6px 0 12px}
+#pdfList label{display:flex;align-items:center;gap:8px;margin:0;padding:6px 0;cursor:pointer;color:inherit}
+#pdfList span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#pdfList small{color:var(--muted)}
 #help{width:min(980px,94vw);height:min(720px,88vh);padding:0;overflow:hidden}
 #help[open]{display:grid;grid-template-columns:210px 1fr;grid-template-rows:1fr}
 #helpNav{background:#f6f8fb;border-right:1px solid var(--line);padding:14px 10px;overflow:auto;display:flex;flex-direction:column;gap:2px}
@@ -110,7 +117,7 @@ select#kind{width:auto}
 </head>
 <body>
 <header>
-  <div class="logo"><i></i>UML Studio <small style="color:var(--muted);font-weight:400" title="Numéro de version de la page">v1.17</small></div>
+  <div class="logo"><i></i>UML Studio <small style="color:var(--muted);font-weight:400" title="Numéro de version de la page">v1.18</small></div>
   <input id="pname" type="text" placeholder="Nom du projet" aria-label="Nom du projet">
   <select id="kind" aria-label="Type de diagramme"></select>
   <button class="ghost" id="undo" title="Annuler (Ctrl+Z)">↶ Annuler</button>
@@ -166,6 +173,14 @@ select#kind{width:auto}
   <h3 style="margin:0">Nouveau diagramme</h3>
   <div class="kinds" id="kinds"></div>
   <div style="text-align:right"><button id="dlgCancel">Annuler</button></div>
+</dialog>
+<dialog id="pdfDlg">
+  <h3 style="margin:0 0 10px">Télécharger en PDF</h3>
+  <label class="pdfopt"><input type="checkbox" id="pdfAll"> <b>Tout sélectionner</b></label>
+  <div id="pdfList"></div>
+  <label class="pdfopt"><input type="radio" name="pdfMode" value="one" checked> Un seul PDF (une page par diagramme)</label>
+  <label class="pdfopt"><input type="radio" name="pdfMode" value="many"> Un PDF par diagramme</label>
+  <div style="display:flex;gap:8px;margin-top:12px"><button id="pdfGo" class="primary">Télécharger</button><button id="pdfClose" style="margin-left:auto">Annuler</button></div>
 </dialog>
 <dialog id="txtDlg">
   <h3 style="margin:0 0 10px">Exporter en texte</h3>
@@ -1013,33 +1028,76 @@ function dl(blob,name){
   setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500);
 }
 const pdfStr=s=>s.replace(/[\\()]/g,'\\$&').replace(/[^\x20-\xFF]/g,'?');
-async function buildPdf(){
-  const ex=exportSvg();if(!ex)return null;
+/* Rend un projet (même non affiché) en image JPEG pour le PDF ; null s'il est vide */
+async function pdfPage(p){
+  const keep=curId;let ex;
+  curId=p.id;try{ex=exportSvg()}finally{curId=keep}
+  if(!ex)return null;
   const sc=Math.min(2,3500/Math.max(ex.w,ex.h)),cvs=await toCanvas(ex,sc);
-  const jpg=atob(cvs.toDataURL('image/jpeg',.93).split(',')[1]);
-  const land=ex.w>=ex.h,PW=land?842:595,PH=land?595:842,m=36,top=62;
-  const aw=PW-2*m,ah=PH-m-top,k=Math.min(aw/ex.w,ah/ex.h,1.5);
-  const dw=ex.w*k,dh=ex.h*k,x=(PW-dw)/2,y=m+(ah-dh)/2;
-  const title=pdfStr(cur().name+'  -  '+new Date().toLocaleDateString('fr-FR'));
+  return{name:p.name,w:ex.w,h:ex.h,cw:cvs.width,ch:cvs.height,jpg:atob(cvs.toDataURL('image/jpeg',.93).split(',')[1])};
+}
+/* Assemble un PDF : une page A4 par diagramme */
+function makePdf(pages){
   let out='%PDF-1.4\n%\xE2\xE3\xCF\xD3\n';const off=[];
   const obj=(n,body)=>{off[n]=out.length;out+=n+' 0 obj\n'+body+'\nendobj\n'};
+  const count=3+pages.length*3;
   obj(1,'<< /Type /Catalog /Pages 2 0 R >>');
-  obj(2,'<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
-  obj(3,`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /XObject << /Im0 5 0 R >> /Font << /F1 6 0 R >> >> /Contents 4 0 R >>`);
-  const content=`BT /F1 13 Tf ${m} ${PH-m-6} Td (${title}) Tj ET\nq ${dw.toFixed(2)} 0 0 ${dh.toFixed(2)} ${x.toFixed(2)} ${y.toFixed(2)} cm /Im0 Do Q`;
-  obj(4,`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
-  obj(5,`<< /Type /XObject /Subtype /Image /Width ${cvs.width} /Height ${cvs.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n${jpg}\nendstream`);
-  obj(6,'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+  obj(2,`<< /Type /Pages /Kids [${pages.map((_,i)=>(4+i*3)+' 0 R').join(' ')}] /Count ${pages.length} >>`);
+  obj(3,'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+  pages.forEach((g,i)=>{
+    const pn=4+i*3,land=g.w>=g.h,PW=land?842:595,PH=land?595:842,m=36,top=62;
+    const aw=PW-2*m,ah=PH-m-top,k=Math.min(aw/g.w,ah/g.h,1.5);
+    const dw=g.w*k,dh=g.h*k,x=(PW-dw)/2,y=m+(ah-dh)/2;
+    const title=pdfStr(g.name+'  -  '+new Date().toLocaleDateString('fr-FR'));
+    obj(pn,`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW} ${PH}] /Resources << /XObject << /Im0 ${pn+2} 0 R >> /Font << /F1 3 0 R >> >> /Contents ${pn+1} 0 R >>`);
+    const content=`BT /F1 13 Tf ${m} ${PH-m-6} Td (${title}) Tj ET\nq ${dw.toFixed(2)} 0 0 ${dh.toFixed(2)} ${x.toFixed(2)} ${y.toFixed(2)} cm /Im0 Do Q`;
+    obj(pn+1,`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+    obj(pn+2,`<< /Type /XObject /Subtype /Image /Width ${g.cw} /Height ${g.ch} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${g.jpg.length} >>\nstream\n${g.jpg}\nendstream`);
+  });
   const xr=out.length;
-  out+='xref\n0 7\n0000000000 65535 f \n';
-  for(let i=1;i<=6;i++)out+=String(off[i]).padStart(10,'0')+' 00000 n \n';
-  out+=`trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n${xr}\n%%EOF`;
+  out+=`xref\n0 ${count+1}\n0000000000 65535 f \n`;
+  for(let i=1;i<=count;i++)out+=String(off[i]).padStart(10,'0')+' 00000 n \n';
+  out+=`trailer\n<< /Size ${count+1} /Root 1 0 R >>\nstartxref\n${xr}\n%%EOF`;
   const u=new Uint8Array(out.length);for(let i=0;i<out.length;i++)u[i]=out.charCodeAt(i)&255;
   return new Blob([u],{type:'application/pdf'});
 }
+async function exportPdfs(list,merge){
+  const pages=[],empty=[];
+  for(const p of list){const g=await pdfPage(p);if(g)pages.push(g);else empty.push(p.name)}
+  if(!pages.length)return toast(list.length>1?'Les diagrammes choisis sont vides':'Le diagramme est vide');
+  if(merge||pages.length===1)dl(makePdf(pages),(pages.length===1?slug(pages[0].name):'diagrammes-uml')+'.pdf');
+  else{
+    const used={};
+    for(const g of pages){
+      const base=slug(g.name),n=used[base]=(used[base]||0)+1;
+      dl(makePdf([g]),base+(n>1?'-'+n:'')+'.pdf');
+      await new Promise(r=>setTimeout(r,400));
+    }
+  }
+  if(empty.length)toast('Diagramme(s) vide(s) ignoré(s) : '+empty.join(', '));
+}
+const pdfChecks=()=>[...document.querySelectorAll('#pdfList input')];
+function pdfRefresh(){
+  const n=pdfChecks().filter(c=>c.checked).length;
+  $('#pdfGo').disabled=!n;
+  $('#pdfGo').textContent=n>1?`Télécharger (${n} diagrammes)`:'Télécharger';
+  $('#pdfAll').checked=n===pdfChecks().length;
+}
+function openPdfDialog(){
+  $('#pdfList').innerHTML=projects.map(p=>`<label><input type="checkbox" value="${esc(p.id)}" ${p.id===curId?'checked':''}><span>${esc(p.name)}</span><small>${esc((KINDS[p.kind||'class']||{}).short||'')}</small></label>`).join('');
+  pdfRefresh();$('#pdfDlg').showModal();
+}
+$('#pdfList').addEventListener('change',pdfRefresh);
+$('#pdfAll').addEventListener('change',e=>{pdfChecks().forEach(c=>c.checked=e.target.checked);pdfRefresh()});
+$('#pdfClose').onclick=()=>$('#pdfDlg').close();
+$('#pdfGo').onclick=()=>guard(async()=>{
+  const ids=pdfChecks().filter(c=>c.checked).map(c=>c.value),merge=$('#pdfDlg input[name=pdfMode]:checked').value==='one';
+  $('#pdfDlg').close();
+  await exportPdfs(projects.filter(p=>ids.includes(p.id)),merge);
+});
 async function guard(fn){try{await fn()}catch(e){console.error(e);toast('Erreur : '+e.message)}}
 const fname=ext=>slug(cur().name)+'.'+ext;
-$('#exPdf').onclick=()=>guard(async()=>{const b=await buildPdf();if(!b)return toast('Le diagramme est vide');dl(b,fname('pdf'))});
+$('#exPdf').onclick=()=>projects.length>1?openPdfDialog():guard(()=>exportPdfs([cur()],true));
 $('#exPng').onclick=()=>guard(async()=>{const ex=exportSvg();if(!ex)return toast('Le diagramme est vide');
   const c=await toCanvas(ex,2);c.toBlob(b=>dl(b,fname('png')),'image/png')});
 $('#exSvg').onclick=()=>{const ex=exportSvg();if(!ex)return toast('Le diagramme est vide');dl(new Blob([ex.svg],{type:'image/svg+xml'}),fname('svg'))};
@@ -1523,7 +1581,7 @@ const HELP=[
 
 {id:'export',t:'Exporter',h:`
 <table><tr><th>Format</th><th>Usage</th></tr>
-<tr><td><b>PDF</b></td><td>Page A4 (paysage ou portrait selon le diagramme) avec le nom du projet et la date. Bouton « Télécharger en PDF ».</td></tr>
+<tr><td><b>PDF</b></td><td>Page A4 (paysage ou portrait selon le diagramme) avec le nom du projet et la date. Bouton « Télécharger en PDF » : s’il y a plusieurs projets, cochez les diagrammes voulus puis choisissez <b>un seul PDF</b> (une page par diagramme) ou <b>un PDF par diagramme</b> (le navigateur peut demander d’autoriser les téléchargements multiples).</td></tr>
 <tr><td><b>PNG</b></td><td>Image sur fond blanc, haute définition.</td></tr>
 <tr><td><b>SVG</b></td><td>Image vectorielle, modifiable dans un logiciel de dessin.</td></tr>
 <tr><td><b>draw.io</b></td><td>Fichier <code>.drawio</code> avec des formes modifiables. Dans draw.io : Fichier &gt; Ouvrir depuis &gt; Cet appareil, ou glissez le fichier dans la fenêtre. L'aspect de quelques formes peut légèrement différer.</td></tr>
